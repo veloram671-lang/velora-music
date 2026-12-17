@@ -1,13 +1,14 @@
 # ============================================================
-# VELORA MUSIC - Final Perfect Version
-# Prefix: &
-# Commands: &.j &.p &.s &.q &.l &.fav
-# Playlist: &.new &.add &.pp &.pl &.plr &.pld
-# YouTube + 【entity-Spotify¦canonical_name=SPOTIFY】 Link + Song Name
+# VELORA MUSIC - FINAL SLASH VERSION
+# No Prefix - Only Slash Commands
+# /join /play /skip /queue /leave /pause /stop /fav
+# /new /add /playplaylist /myplaylists
+# YouTube + 【entity-Spotify¦canonical_name=Spotify】 Link + Song Name
 # Voice Quality: 128k Clean Audio
 # ============================================================
 
 import 【entity-discord¦canonical_name=discord】
+from 【entity-discord¦canonical_name=discord】 import app_commands
 from 【entity-discord¦canonical_name=discord】.ext import commands
 import os
 import json
@@ -25,11 +26,11 @@ SPOTIFY_CLIENT_SECRET = os.getenv("SPOTIFY_CLIENT_SECRET")
 
 # ---------- INTENTS ----------
 intents = 【entity-discord¦canonical_name=discord】.Intents.default()
-intents.message_content = True
 intents.members = True
 intents.voice_states = True
 
-bot = commands.Bot(command_prefix="&", intents=intents)
+bot = commands.Bot(command_prefix="!", intents=intents)
+tree = bot.tree
 
 # ---------- DATA SAVE ----------
 def load_file(name):
@@ -48,6 +49,7 @@ def save_file(name, data):
 playlists = load_file("playlists.json")
 favourites = load_file("favourites.json")
 queues = {}
+last_channel = {}
 
 # ---------- YT-DLP SETTINGS ----------
 ytdl_opts = {
@@ -62,7 +64,7 @@ ytdl_opts = {
     "extractor_args": {"youtube": {"player_client": ["android", "web"]}},
 }
 
-# ---------- 【entity-SPOTIFY¦canonical_name=SPOTIFY】 ----------
+# ---------- 【entity-SPOTIFY¦canonical_name=Spotify】 ----------
 _spotify_token = None
 _spotify_token_expire = 0
 
@@ -83,7 +85,7 @@ async def get_spotify_token():
                 _spotify_token_expire = time.time() + j.get("expires_in", 3600)
                 return _spotify_token
     except Exception as e:
-        print("Spotify Token Error:", e)
+        print("【entity-Spotify¦canonical_name=Spotify】 Token Error:", e)
         return None
 
 async def resolve_spotify_track(url):
@@ -115,17 +117,22 @@ async def resolve_input_to_search(query):
     if "open.spotify.com/track" in query:
         name = await resolve_spotify_track(query)
         if name:
-            return name, "spotify"
+            return name, "【entity-spotify¦canonical_name=Spotify】"
         return query, "spotify_failed"
     return query, "normal"
 
 # ---------- READY ----------
 @bot.event
 async def on_ready():
+    try:
+        await tree.sync()
+        print(f"Slash commands synced for {bot.user}")
+    except Exception as e:
+        print("Sync Error:", e)
     print(f"VELORA MUSIC online as {bot.user}")
-    await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.listening, name="&.p song | &.pp playlist"))
+    await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.listening, name="/play song"))
 
-# ---------- PREMIUM UI ----------
+# ---------- UI ----------
 def make_now_playing_embed(title, thumb, vc_name, duration, requester, queue_left, source_label=""):
     e = 【entity-discord¦canonical_name=discord】.Embed(title="Now Playing", description=f"**{title}**", color=0x2B2D31)
     if thumb:
@@ -135,16 +142,16 @@ def make_now_playing_embed(title, thumb, vc_name, duration, requester, queue_lef
     e.add_field(name="Requested By", value=requester, inline=True)
     if source_label:
         e.add_field(name="Source", value=source_label, inline=True)
-    e.set_footer(text=f"VELORA MUSIC • EUPHORIA • Queue: {queue_left} left")
+    e.set_footer(text=f"VELORA MUSIC • 【entity-EUPHORIA¦canonical_name=EUPHORIA】 • Queue: {queue_left} left")
     return e
 
-class MusicButtons(discord.ui.View):
+class MusicButtons(【entity-discord¦canonical_name=discord】.ui.View):
     def __init__(self):
         super().__init__(timeout=300)
         self.current_song = "Unknown"
 
-    @discord.ui.button(label="Skip", style=discord.ButtonStyle.primary, emoji="⏭")
-    async def skip_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+    @【entity-discord¦canonical_name=discord】.ui.button(label="Skip", style=【entity-discord¦canonical_name=discord】.ButtonStyle.primary, emoji="⏭")
+    async def skip_btn(self, interaction: 【entity-discord¦canonical_name=discord】.Interaction, button: 【entity-discord¦canonical_name=discord】.ui.Button):
         vc = interaction.guild.voice_client
         if vc and vc.is_playing():
             vc.stop()
@@ -153,7 +160,7 @@ class MusicButtons(discord.ui.View):
             await interaction.response.send_message("Nothing is playing!", ephemeral=True)
 
     @discord.ui.button(label="Favourite", style=discord.ButtonStyle.secondary, emoji="❤️")
-    async def fav_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def fav_btn(self, interaction: 【entity-discord¦canonical_name=discord】.Interaction, button: 【entity-discord¦canonical_name=discord】.ui.Button):
         uid = str(interaction.user.id)
         if uid not in favourites:
             favourites[uid] = []
@@ -186,14 +193,16 @@ class MusicButtons(discord.ui.View):
             await interaction.response.send_message("Stopped!", ephemeral=True)
 
 # ---------- CORE MUSIC ----------
-async def play_queued_song(ctx, song_name, source_label=""):
-    vc = ctx.guild.voice_client
+async def play_song(interaction, song_name, source_label=""):
+    guild = interaction.guild
+    vc = guild.voice_client
     if not vc:
         return
+    last_channel[guild.id] = interaction.channel
     search_query, kind = await resolve_input_to_search(song_name)
     if kind == "spotify_failed":
-        await ctx.send("Spotify keys are not set. Add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in Environment.")
-        play_next(ctx.guild.id, ctx)
+        await interaction.followup.send("Spotify keys are not set. Add SPOTIFY_CLIENT_ID and SPOTIFY_CLIENT_SECRET in Environment.")
+        play_next(guild.id)
         return
     if not search_query.startswith("http"):
         search_query = f"ytsearch1:{search_query}"
@@ -209,250 +218,278 @@ async def play_queued_song(ctx, song_name, source_label=""):
             mins = f"{duration_sec // 60}:{duration_sec % 60:02d}" if duration_sec else "Live"
         except Exception as e:
             print("YT Error:", e)
-            await ctx.send(f"Song not found: {song_name}")
-            play_next(ctx.guild.id, ctx)
+            await interaction.followup.send(f"Song not found: {song_name}")
+            play_next(guild.id)
             return
+
     def after_play(error):
-        play_next(ctx.guild.id, ctx)
+        play_next(guild.id)
+
     source = discord.FFmpegPCMAudio(url, before_options="-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5", options="-vn -b:a 128k")
     try:
         vc.play(source, after=after_play)
     except Exception as e:
         print("Play Error:", e)
         return
-    label = "【entity-Spotify¦canonical_name=SPOTIFY】" if "open.【entity-spotify¦canonical_name=SPOTIFY】.com" in song_name else ("YouTube" if "youtube.com" in song_name or "youtu.be" in song_name else "Search")
+    label = "Spotify" if "open.spotify.com" in song_name else ("YouTube" if "youtube.com" in song_name or "youtu.be" in song_name else "Search")
     if source_label:
         label = source_label
-    queue_left = len(queues.get(ctx.guild.id, []))
-    vc_name = ctx.author.voice.channel.name if ctx.author.voice and ctx.author.voice.channel else "VC"
-    embed = make_now_playing_embed(title, thumb, vc_name, mins, ctx.author.mention, queue_left, label)
+    queue_left = len(queues.get(guild.id, []))
+    vc_name = interaction.user.voice.channel.name if interaction.user.voice and interaction.user.voice.channel else "VC"
+    embed = make_now_playing_embed(title, thumb, vc_name, mins, interaction.user.mention, queue_left, label)
     view = MusicButtons()
     view.current_song = title
-    await ctx.send(embed=embed, view=view)
+    await interaction.followup.send(embed=embed, view=view)
 
-def play_next(guild_id, ctx):
+def play_next(guild_id):
     if guild_id not in queues or len(queues[guild_id]) == 0:
         return
     next_song = queues[guild_id].pop(0)
-    coro = play_queued_song(ctx, next_song)
-    asyncio.run_coroutine_threadsafe(coro, bot.loop)
-
-# ---------- MUSIC COMMANDS ----------
-@bot.command(name="j")
-async def join_cmd(ctx):
-    if not ctx.author.voice or not ctx.author.voice.channel:
-        await ctx.send("Join a VC first!")
+    guild = bot.get_guild(guild_id)
+    channel = last_channel.get(guild_id)
+    if not guild or not channel:
         return
-    vc = ctx.guild.voice_client
-    if vc:
-        await vc.move_to(ctx.author.voice.channel)
-    else:
-        await ctx.author.voice.channel.connect()
-    await ctx.send(f"Joined **{ctx.author.voice.channel.name}**")
+    async def run_next():
+        vc = guild.voice_client
+        if not vc:
+            return
+        search_query, kind = await resolve_input_to_search(next_song)
+        if kind == "spotify_failed":
+            return
+        if not search_query.startswith("http"):
+            search_query = f"ytsearch1:{search_query}"
+        with yt_dlp.YoutubeDL(ytdl_opts) as ydl:
+            try:
+                info = ydl.extract_info(search_query, download=False)
+                if "entries" in info:
+                    info = info["entries"][0]
+                url = info["url"]
+                title = info.get("title", "Unknown")
+                thumb = info.get("thumbnail", None)
+                duration_sec = info.get("duration", 0)
+                mins = f"{duration_sec // 60}:{duration_sec % 60:02d}" if duration_sec else "Live"
+            except Exception as e:
+                print("YT Error:", e)
+                return
+        def after_play(error):
+            play_next(guild_id)
+        source = 【entity-discord¦canonical_name=discord】.FFmpegPCMAudio(url, before_options="-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5", options="-vn -b:a 128k")
+        try:
+            vc.play(source, after=after_play)
+        except Exception as e:
+            print("Play Error:", e)
+            return
+        embed = make_now_playing_embed(title, thumb, "VC", mins, "Playlist / Queue", len(queues.get(guild_id, [])), "Queue")
+        view = MusicButtons()
+        view.current_song = title
+        await channel.send(embed=embed, view=view)
+    asyncio.run_coroutine_threadsafe(run_next(), bot.loop)
 
-@bot.command(name="l")
-async def leave_cmd(ctx):
-    vc = ctx.guild.voice_client
-    if vc:
-        if ctx.guild.id in queues:
-            queues[ctx.guild.id] = []
-        await vc.disconnect()
-        await ctx.send("Left VC. See you soon.")
-    else:
-        await ctx.send("Not in any VC!")
-
-@bot.command(name="p")
-async def play_cmd(ctx, *, song: str = None):
-    if song is None:
-        await ctx.send("Use: `&.p song name` or `&.p spotify link` or `&.p youtube link`")
-        return
-    if not ctx.author.voice or not ctx.author.voice.channel:
-        await ctx.send("Join a VC first! Or use `&.j`")
-        return
-    vc = ctx.guild.voice_client
+async def ensure_vc(interaction):
+    if not interaction.user.voice or not interaction.user.voice.channel:
+        return None
+    vc = interaction.guild.voice_client
     if not vc:
-        vc = await ctx.author.voice.channel.connect()
-    elif vc.channel != ctx.author.voice.channel:
-        await vc.move_to(ctx.author.voice.channel)
-    gid = ctx.guild.id
+        vc = await interaction.user.voice.channel.connect()
+    elif vc.channel != interaction.user.voice.channel:
+        await vc.move_to(interaction.user.voice.channel)
+    return vc
+
+# ---------- SLASH COMMANDS - MUSIC ----------
+@tree.command(name="join", description="Join your VC")
+async def join_slash(interaction: discord.Interaction):
+    vc = await ensure_vc(interaction)
+    if not vc:
+        await interaction.response.send_message("Join a VC first!", ephemeral=True)
+        return
+    await interaction.response.send_message(f"Joined **{interaction.user.voice.channel.name}**")
+
+@tree.command(name="leave", description="Leave VC")
+async def leave_slash(interaction: discord.Interaction):
+    vc = interaction.guild.voice_client
+    if vc:
+        if interaction.guild.id in queues:
+            queues[interaction.guild.id] = []
+        await vc.disconnect()
+        await interaction.response.send_message("Left VC. See you soon.")
+    else:
+        await interaction.response.send_message("Not in any VC!", ephemeral=True)
+
+@tree.command(name="play", description="Play a song by name, YouTube link or Spotify link")
+@app_commands.describe(song="Song name or link")
+async def play_slash(interaction: discord.Interaction, song: str):
+    await interaction.response.defer()
+    vc = await ensure_vc(interaction)
+    if not vc:
+        await interaction.followup.send("Join a VC first! Or use /join")
+        return
+    gid = interaction.guild.id
     if gid not in queues:
         queues[gid] = []
     if vc.is_playing() or vc.is_paused():
         queues[gid].append(song)
         e = discord.Embed(title="Added to Queue", description=f"**{song}**", color=0x2B2D31)
         e.add_field(name="Position", value=f"#{len(queues[gid])} in queue", inline=True)
-        e.add_field(name="Added By", value=ctx.author.mention, inline=True)
-        e.set_footer(text="Will play after current song")
-        await ctx.send(embed=e)
+        e.add_field(name="Added By", value=interaction.user.mention, inline=True)
+        await interaction.followup.send(embed=e)
         return
-    await play_queued_song(ctx, song)
+    await play_song(interaction, song)
 
-@bot.command(name="s")
-async def skip_cmd(ctx):
-    vc = ctx.guild.voice_client
+@tree.command(name="skip", description="Skip current song")
+async def skip_slash(interaction: discord.Interaction):
+    vc = interaction.guild.voice_client
     if vc and vc.is_playing():
         vc.stop()
-        await ctx.send("Skipped! Next song playing...")
+        await interaction.response.send_message("Skipped! Next song playing...")
     else:
-        await ctx.send("Nothing is playing!")
+        await interaction.response.send_message("Nothing is playing!", ephemeral=True)
 
-@bot.command(name="q")
-async def queue_cmd(ctx):
-    q = queues.get(ctx.guild.id, [])
+@tree.command(name="pause", description="Pause or Resume")
+async def pause_slash(interaction: discord.Interaction):
+    vc = interaction.guild.voice_client
+    if vc and vc.is_playing():
+        vc.pause()
+        await interaction.response.send_message("Paused!")
+    elif vc and vc.is_paused():
+        vc.resume()
+        await interaction.response.send_message("Resumed!")
+    else:
+        await interaction.response.send_message("Nothing is playing!", ephemeral=True)
+
+@tree.command(name="stop", description="Stop and leave VC")
+async def stop_slash(interaction: discord.Interaction):
+    vc = interaction.guild.voice_client
+    if vc:
+        if interaction.guild.id in queues:
+            queues[interaction.guild.id] = []
+        await vc.disconnect()
+        await interaction.response.send_message("Stopped!")
+    else:
+        await interaction.response.send_message("Not in any VC!", ephemeral=True)
+
+@tree.command(name="queue", description="Show queue")
+async def queue_slash(interaction: discord.Interaction):
+    q = queues.get(interaction.guild.id, [])
     if not q:
-        await ctx.send("Queue is empty! Add with `&.p song name`")
+        await interaction.response.send_message("Queue is empty! Add with /play song name", ephemeral=True)
         return
     text = "\n".join([f"`{i+1}`  {s}" for i, s in enumerate(q[:10])])
     e = discord.Embed(title="Queue", description=text, color=0x2B2D31)
     e.set_footer(text=f"{len(q)} songs in queue")
-    await ctx.send(embed=e)
+    await interaction.response.send_message(embed=e)
 
-@bot.command(name="fav")
-async def fav_cmd(ctx):
-    songs = favourites.get(str(ctx.author.id), [])
+@tree.command(name="fav", description="Show your favourites")
+async def fav_slash(interaction: discord.Interaction):
+    songs = favourites.get(str(interaction.user.id), [])
     if not songs:
-        await ctx.send("No favourites yet! Play a song and press Favourite.")
+        await interaction.response.send_message("No favourites yet! Play a song and press Favourite.", ephemeral=True)
         return
     text = "\n".join([f"`{i+1}`  {s}" for i, s in enumerate(songs[:10])])
     e = discord.Embed(title="Your Favourites", description=text, color=0x2B2D31)
-    await ctx.send(embed=e)
+    await interaction.response.send_message(embed=e, ephemeral=True)
 
-# ---------- PRIVATE PLAYLIST ----------
-@bot.command(name="new")
-async def new_playlist(ctx, *, name: str = None):
-    if not name:
-        await ctx.send("Use: `&.new chill vibes`")
-        return
-    uid = str(ctx.author.id)
+# ---------- SLASH COMMANDS - PLAYLIST ----------
+@tree.command(name="new", description="Create a private playlist")
+@app_commands.describe(name="Playlist name")
+async def new_slash(interaction: discord.Interaction, name: str):
+    uid = str(interaction.user.id)
     key = name.lower()
     if key in playlists and playlists[key]["owner"] != uid:
-        await ctx.send("This playlist name is taken by someone else. Use a different name.")
+        await interaction.response.send_message("This playlist name is taken by someone else.", ephemeral=True)
         return
     if key in playlists:
-        await ctx.send("You already have this playlist!")
+        await interaction.response.send_message("You already have this playlist!", ephemeral=True)
         return
-    playlists[key] = {"owner": uid, "owner_name": ctx.author.display_name, "songs": []}
+    playlists[key] = {"owner": uid, "owner_name": interaction.user.display_name, "songs": []}
     save_file("playlists.json", playlists)
     e = discord.Embed(title="Playlist Created", description=f"**{name}**", color=0x2B2D31)
-    e.add_field(name="Owner", value=ctx.author.mention, inline=True)
+    e.add_field(name="Owner", value=interaction.user.mention, inline=True)
     e.add_field(name="Privacy", value="Only You", inline=True)
     e.add_field(name="Songs", value="0 songs", inline=True)
-    e.set_footer(text=f"Add songs: &.add {name} song name")
-    await ctx.send(embed=e)
+    e.set_footer(text=f"Add songs: /add playlist:{name} song: song name")
+    await interaction.response.send_message(embed=e)
 
-@bot.command(name="add")
-async def add_playlist(ctx, playlist_name: str = None, *, song: str = None):
-    if not playlist_name or not song:
-        await ctx.send("Use: `&.add chill vibes song name`")
-        return
-    uid = str(ctx.author.id)
-    key = playlist_name.lower()
+@tree.command(name="add", description="Add a song to your private playlist")
+@app_commands.describe(playlist="Playlist name", song="Song name or link")
+async def add_slash(interaction: 【entity-discord¦canonical_name=discord】.Interaction, playlist: str, song: str):
+    uid = str(interaction.user.id)
+    key = playlist.lower()
     if key in playlists and playlists[key]["owner"] != uid:
-        await ctx.send("This playlist is private! It belongs to someone else.")
+        await interaction.response.send_message("This playlist is private! It belongs to someone else.", ephemeral=True)
         return
     if key not in playlists:
-        await ctx.send(f"First create it: `&.new {playlist_name}`")
+        await interaction.response.send_message(f"First create it: /new {playlist}", ephemeral=True)
         return
     playlists[key]["songs"].append(song)
     save_file("playlists.json", playlists)
     e = discord.Embed(title="Added to Playlist", description=f"**{song}**", color=0x2B2D31)
-    e.add_field(name="Playlist", value=playlist_name, inline=True)
+    e.add_field(name="Playlist", value=playlist, inline=True)
     e.add_field(name="Total", value=f"{len(playlists[key]['songs'])} songs", inline=True)
-    e.set_footer(text="Private - Only you can play this")
-    await ctx.send(embed=e)
+    await interaction.response.send_message(embed=e)
 
-@bot.command(name="pp")
-async def play_playlist(ctx, *, name: str = None):
-    if not name:
-        await ctx.send("Use: `&.pp chill vibes`")
-        return
-    uid = str(ctx.author.id)
+@tree.command(name="playplaylist", description="Play your private playlist")
+@app_commands.describe(name="Playlist name")
+async def playplaylist_slash(interaction: discord.Interaction, name: str):
+    await interaction.response.defer()
+    uid = str(interaction.user.id)
     key = name.lower()
     if key in playlists and playlists[key]["owner"] != uid:
-        await ctx.send("This playlist is private! It belongs to someone else.")
+        await interaction.followup.send("This playlist is private! It belongs to someone else.", ephemeral=True)
         return
     if key not in playlists:
-        await ctx.send("Playlist not found! Create it: `&.new " + name + "`")
+        await interaction.followup.send(f"Playlist not found! Create it: /new {name}", ephemeral=True)
         return
     songs = playlists[key]["songs"]
     if not songs:
-        await ctx.send("Playlist is empty! Add songs: `&.add " + name + " song name`")
+        await interaction.followup.send(f"Playlist is empty! Add songs: /add playlist:{name} song: song name", ephemeral=True)
         return
-    if not ctx.author.voice or not ctx.author.voice.channel:
-        await ctx.send("Join a VC first! Or use `&.j`")
-        return
-    vc = ctx.guild.voice_client
+    vc = await ensure_vc(interaction)
     if not vc:
-        vc = await ctx.author.voice.channel.connect()
-    elif vc.channel != ctx.author.voice.channel:
-        await vc.move_to(ctx.author.voice.channel)
+        await interaction.followup.send("Join a VC first! Or use /join", ephemeral=True)
+        return
     e = discord.Embed(title="Playing Playlist", description=f"**{name}**", color=0x2B2D31)
     e.add_field(name="First Song", value=songs[0], inline=False)
     e.add_field(name="Total", value=f"{len(songs)} songs", inline=True)
     e.add_field(name="Privacy", value="Only You", inline=True)
-    e.set_footer(text="VELORA MUSIC - Private")
-    await ctx.send(embed=e)
-    gid = ctx.guild.id
+    await interaction.followup.send(embed=e)
+    gid = interaction.guild.id
     if gid not in queues:
         queues[gid] = []
     for s in songs[1:]:
         queues[gid].append(s)
     if vc.is_playing() or vc.is_paused():
         queues[gid].insert(0, songs[0])
-        await ctx.send("Playlist added to queue! Current song will finish first.")
+        await interaction.followup.send("Playlist added to queue! Current song will finish first.")
         return
-    await play_queued_song(ctx, songs[0], source_label="Playlist")
+    await play_song(interaction, songs[0], source_label="Playlist")
 
-@bot.command(name="pl")
-async def list_playlist(ctx):
-    uid = str(ctx.author.id)
+@tree.command(name="myplaylists", description="Show your private playlists")
+async def myplaylists_slash(interaction: discord.Interaction):
+    uid = str(interaction.user.id)
     my = [name for name, data in playlists.items() if data["owner"] == uid]
     if not my:
-        await ctx.send("You have no playlist yet! Make one: `&.new chill vibes`")
+        await interaction.response.send_message("You have no playlist yet! Make one: /new chill vibes", ephemeral=True)
         return
     text = "\n".join([f"`{i+1}`  {n}" for i, n in enumerate(my)])
     e = discord.Embed(title="Your Playlists", description=text, color=0x2B2D31)
     e.add_field(name="Total", value=f"{len(my)} playlists", inline=True)
     e.add_field(name="Privacy", value="Only You", inline=True)
-    e.set_footer(text="Play: &.pp playlist name")
-    await ctx.send(embed=e)
+    e.set_footer(text="Play: /playplaylist name")
+    await interaction.response.send_message(embed=e, ephemeral=True)
 
-@bot.command(name="plr")
-async def remove_playlist_song(ctx, playlist_name: str = None, number: str = None):
-    if not playlist_name or not number:
-        await ctx.send("Use: `&.plr chill vibes 2`")
-        return
-    uid = str(ctx.author.id)
-    key = playlist_name.lower()
-    if key in playlists and playlists[key]["owner"] != uid:
-        await ctx.send("This playlist is private!")
-        return
-    if key not in playlists:
-        await ctx.send("Playlist not found!")
-        return
-    try:
-        idx = int(number) - 1
-        removed = playlists[key]["songs"].pop(idx)
-        save_file("playlists.json", playlists)
-        await ctx.send(f"Removed **{removed}** from **{playlist_name}**")
-    except:
-        await ctx.send("Wrong number! Check `&.pl` then try again.")
-
-@bot.command(name="pld")
-async def delete_playlist(ctx, *, name: str = None):
-    if not name:
-        await ctx.send("Use: `&.pld chill vibes`")
-        return
-    uid = str(ctx.author.id)
+@tree.command(name="deleteplaylist", description="Delete your playlist")
+@app_commands.describe(name="Playlist name")
+async def deleteplaylist_slash(interaction: discord.Interaction, name: str):
+    uid = str(interaction.user.id)
     key = name.lower()
     if key in playlists and playlists[key]["owner"] != uid:
-        await ctx.send("This playlist is private!")
+        await interaction.response.send_message("This playlist is private!", ephemeral=True)
         return
     if key not in playlists:
-        await ctx.send("Playlist not found!")
+        await interaction.response.send_message("Playlist not found!", ephemeral=True)
         return
     del playlists[key]
     save_file("playlists.json", playlists)
-    await ctx.send(f"Deleted playlist **{name}**")
+    await interaction.response.send_message(f"Deleted playlist **{name}**")
 
 bot.run(TOKEN)
