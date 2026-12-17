@@ -1,0 +1,467 @@
+# ============================================================
+# VELORA MUSIC - Premium Music Bot
+# .p / .s / .j / .l / .q / .fav
+# .new / .add / .pp / .pl - Private Playlist
+# YouTube + 【entity-Spotify¦canonical_name=Spotify】 Link + Song Name
+# UI: Neat Premium - Thumbnail Perfect Square
+# ============================================================
+
+import 【entity-discord¦canonical_name=discord】
+from 【entity-discord¦canonical_name=discord】 import app_commands
+from 【entity-discord¦canonical_name=discord】.ext import commands
+import os
+import json
+import re
+import time
+import asyncio
+import base64
+import yt_dlp
+import aiohttp
+
+# ---------- CONFIG ----------
+TOKEN = os.getenv("TOKEN")
+【entity-SPOTIFY_CLIENT_ID¦canonical_name=Spotify】 = os.getenv("【entity-SPOTIFY_CLIENT_ID¦canonical_name=Spotify】")
+【entity-SPOTIFY_CLIENT_SECRET¦canonical_name=Spotify】 = os.getenv("【entity-SPOTIFY_CLIENT_SECRET¦canonical_name=Spotify】")
+
+# ---------- INTENTS ----------
+intents = 【entity-discord¦canonical_name=discord】.Intents.default()
+intents.message_content = True
+intents.members = True
+intents.voice_states = True
+
+bot = commands.Bot(command_prefix=".", intents=intents)
+tree = bot.tree
+
+# ---------- DATA SAVE ----------
+def load_file(name):
+    if os.path.exists(name):
+        try:
+            with open(name, "r") as f:
+                return json.load(f)
+        except:
+            return {}
+    return {}
+
+def save_file(name, data):
+    with open(name, "w") as f:
+        json.dump(data, f, indent=2)
+
+playlists = load_file("playlists.json")
+favourites = load_file("favourites.json")
+queues = {}
+
+# ---------- YT-DLP ----------
+ytdl_opts = {
+    "format": "bestaudio/best",
+    "quiet": True,
+    "noplaylist": True,
+    "default_search": "ytsearch",
+    "extract_flat": False,
+}
+
+# ---------- SPOTIFY ----------
+_spotify_token = None
+_spotify_token_expire = 0
+
+async def get_spotify_token():
+    global _spotify_token, _spotify_token_expire
+    if not SPOTIFY_CLIENT_ID or not SPOTIFY_CLIENT_SECRET:
+        return None
+    if _spotify_token and time.time() < _spotify_token_expire - 60:
+        return _spotify_token
+    auth = base64.b64encode(f"{SPOTIFY_CLIENT_ID}:{SPOTIFY_CLIENT_SECRET}".encode()).decode()
+    headers = {"Authorization": f"Basic {auth}", "Content-Type": "application/x-www-form-urlencoded"}
+    data = {"grant_type": "client_credentials"}
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.post("https://accounts.spotify.com/api/token", headers=headers, data=data, timeout=10) as r:
+                j = await r.json()
+                _spotify_token = j.get("access_token")
+                _spotify_token_expire = time.time() + j.get("expires_in", 3600)
+                return _spotify_token
+    except Exception as e:
+        print("Spotify Token Error:", e)
+        return None
+
+async def resolve_spotify_track(url):
+    m = re.search(r"track/([A-Za-z0-9]+)", url)
+    if not m:
+        return None
+    track_id = m.group(1)
+    token = await get_spotify_token()
+    if not token:
+        return None
+    headers = {"Authorization": f"Bearer {token}"}
+    try:
+        async with aiohttp.ClientSession() as s:
+            async with s.get(f"https://api.spotify.com/v1/tracks/{track_id}", headers=headers, timeout=10) as r:
+                if r.status != 200:
+                    return None
+                j = await r.json()
+                artists = ", ".join([a["name"] for a in j.get("artists", [])])
+                title = j.get("name", "")
+                if artists and title:
+                    return f"{artists} - {title}"
+                return title
+    except Exception as e:
+        print("Spotify Track Error:", e)
+        return None
+
+async def resolve_input_to_search(query):
+    query = query.strip()
+    if "open.spotify.com/track" in query:
+        name = await resolve_spotify_track(query)
+        if name:
+            return name, "【entity-spotify¦canonical_name=Spotify】"
+        return query, "spotify_failed"
+    return query, "normal"
+
+# ---------- READY ----------
+@bot.event
+async def on_ready():
+    await tree.sync()
+    print(f"VELORA MUSIC online as {bot.user}")
+    await bot.change_presence(activity=discord.Activity(type=discord.ActivityType.listening, name=".p song | .pp playlist"))
+
+# ---------- PREMIUM UI ----------
+def make_now_playing_embed(title, thumb, vc_name, duration, requester, queue_left, source_label=""):
+    e = 【entity-discord¦canonical_name=discord】.Embed(title="Now Playing", description=f"**{title}**", color=0x2B2D31)
+    if thumb:
+        e.set_thumbnail(url=thumb)
+    e.add_field(name="VC", value=vc_name, inline=True)
+    e.add_field(name="Duration", value=duration, inline=True)
+    e.add_field(name="Requested By", value=requester, inline=True)
+    if source_label:
+        e.add_field(name="Source", value=source_label, inline=True)
+    e.set_footer(text=f"VELORA MUSIC • 【entity-EUPHORIA¦canonical_name=EUPHORIA】 • Queue: {queue_left} left")
+    return e
+
+class MusicButtons(【entity-discord¦canonical_name=discord】.ui.View):
+    def __init__(self):
+        super().__init__(timeout=300)
+        self.current_song = "Unknown"
+    @【entity-discord¦canonical_name=discord】.ui.button(label="Skip", style=【entity-discord¦canonical_name=discord】.ButtonStyle.primary, emoji="⏭")
+    async def skip_btn(self, interaction: 【entity-discord¦canonical_name=discord】.Interaction, button: discord.ui.Button):
+        vc = interaction.guild.voice_client
+        if vc and vc.is_playing():
+            vc.stop()
+            await interaction.response.send_message("Skipped!", ephemeral=True)
+        else:
+            await interaction.response.send_message("Nothing is playing!", ephemeral=True)
+    @discord.ui.button(label="Favourite", style=discord.ButtonStyle.secondary, emoji="❤️")
+    async def fav_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        uid = str(interaction.user.id)
+        if uid not in favourites:
+            favourites[uid] = []
+        if self.current_song not in favourites[uid]:
+            favourites[uid].append(self.current_song)
+            save_file("favourites.json", favourites)
+            await interaction.response.send_message("Added to your Favourites!", ephemeral=True)
+        else:
+            await interaction.response.send_message("Already in Favourites!", ephemeral=True)
+    @discord.ui.button(label="Pause", style=discord.ButtonStyle.secondary, emoji="⏸")
+    async def pause_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        vc = interaction.guild.voice_client
+        if vc and vc.is_playing():
+            vc.pause()
+            await interaction.response.send_message("Paused!", ephemeral=True)
+        elif vc and vc.is_paused():
+            vc.resume()
+            await interaction.response.send_message("Resumed!", ephemeral=True)
+        else:
+            await interaction.response.send_message("Nothing is playing!", ephemeral=True)
+    @discord.ui.button(label="Stop", style=discord.ButtonStyle.secondary, emoji="⏹")
+    async def stop_btn(self, interaction: discord.Interaction, button: discord.ui.Button):
+        vc = interaction.guild.voice_client
+        if vc:
+            if interaction.guild.id in queues:
+                queues[interaction.guild.id] = []
+            await vc.disconnect()
+            await interaction.response.send_message("Stopped!", ephemeral=True)
+
+# ---------- CORE MUSIC ----------
+async def play_queued_song(ctx, song_name, source_label=""):
+    vc = ctx.guild.voice_client
+    if not vc:
+        return
+    search_query, kind = await resolve_input_to_search(song_name)
+    if kind == "spotify_failed":
+        await ctx.send("Could not read Spotify link. Check Spotify keys in Environment.")
+        play_next(ctx.guild.id, ctx)
+        return
+    with yt_dlp.YoutubeDL(ytdl_opts) as ydl:
+        try:
+            info = ydl.extract_info(search_query, download=False)
+            if "entries" in info:
+                info = info["entries"][0]
+            url = info["url"]
+            title = info.get("title", "Unknown")
+            thumb = info.get("thumbnail", None)
+            duration_sec = info.get("duration", 0)
+            mins = f"{duration_sec // 60}:{duration_sec % 60:02d}" if duration_sec else "Live"
+        except Exception as e:
+            print("YT Error:", e)
+            await ctx.send(f"Song not found: {song_name}")
+            play_next(ctx.guild.id, ctx)
+            return
+    def after_play(error):
+        play_next(ctx.guild.id, ctx)
+    source = 【entity-discord¦canonical_name=discord】.FFmpegPCMAudio(url, before_options="-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5", options="-vn -b:a 128k")
+    try:
+        vc.play(source, after=after_play)
+    except Exception as e:
+        print("Play Error:", e)
+        return
+    label = "Spotify" if "open.spotify.com" in song_name else ("YouTube" if "youtube.com" in song_name or "youtu.be" in song_name else "Search")
+    if source_label:
+        label = source_label
+    queue_left = len(queues.get(ctx.guild.id, []))
+    vc_name = ctx.author.voice.channel.name if ctx.author.voice and ctx.author.voice.channel else "VC"
+    embed = make_now_playing_embed(title, thumb, vc_name, mins, ctx.author.mention, queue_left, label)
+    view = MusicButtons()
+    view.current_song = title
+    await ctx.send(embed=embed, view=view)
+
+def play_next(guild_id, ctx):
+    if guild_id not in queues or len(queues[guild_id]) == 0:
+        return
+    next_song = queues[guild_id].pop(0)
+    coro = play_queued_song(ctx, next_song)
+    asyncio.run_coroutine_threadsafe(coro, bot.loop)
+
+# ---------- DOT COMMANDS ----------
+@bot.command(name="j")
+async def join_cmd(ctx):
+    if not ctx.author.voice or not ctx.author.voice.channel:
+        await ctx.send("Join a VC first!")
+        return
+    vc = ctx.guild.voice_client
+    if vc:
+        await vc.move_to(ctx.author.voice.channel)
+    else:
+        await ctx.author.voice.channel.connect()
+    await ctx.send(f"Joined **{ctx.author.voice.channel.name}**")
+
+@bot.command(name="l")
+async def leave_cmd(ctx):
+    vc = ctx.guild.voice_client
+    if vc:
+        if ctx.guild.id in queues:
+            queues[ctx.guild.id] = []
+        await vc.disconnect()
+        await ctx.send("Left VC. See you soon.")
+    else:
+        await ctx.send("Not in any VC!")
+
+@bot.command(name="p")
+async def play_cmd(ctx, *, song: str = None):
+    if song is None:
+        await ctx.send("Use: `.p song name` or `.p spotify link` or `.p youtube link`")
+        return
+    if not ctx.author.voice or not ctx.author.voice.channel:
+        await ctx.send("Join a VC first! Or use `.j`")
+        return
+    vc = ctx.guild.voice_client
+    if not vc:
+        vc = await ctx.author.voice.channel.connect()
+    elif vc.channel != ctx.author.voice.channel:
+        await vc.move_to(ctx.author.voice.channel)
+    gid = ctx.guild.id
+    if gid not in queues:
+        queues[gid] = []
+    if vc.is_playing() or vc.is_paused():
+        queues[gid].append(song)
+        e = discord.Embed(title="Added to Queue", description=f"**{song}**", color=0x2B2D31)
+        e.add_field(name="Position", value=f"#{len(queues[gid])} in queue", inline=True)
+        e.add_field(name="Added By", value=ctx.author.mention, inline=True)
+        e.set_footer(text="Will play after current song")
+        await ctx.send(embed=e)
+        return
+    await play_queued_song(ctx, song)
+
+@bot.command(name="s")
+async def skip_cmd(ctx):
+    vc = ctx.guild.voice_client
+    if vc and vc.is_playing():
+        vc.stop()
+        await ctx.send("Skipped! Next song playing...")
+    else:
+        await ctx.send("Nothing is playing!")
+
+@bot.command(name="q")
+async def queue_cmd(ctx):
+    q = queues.get(ctx.guild.id, [])
+    if not q:
+        await ctx.send("Queue is empty! Add with `.p song name`")
+        return
+    text = "\n".join([f"`{i+1}`  {s}" for i, s in enumerate(q[:10])])
+    e = discord.Embed(title="Queue", description=text, color=0x2B2D31)
+    e.set_footer(text=f"{len(q)} songs in queue")
+    await ctx.send(embed=e)
+
+@bot.command(name="fav")
+async def fav_cmd(ctx):
+    songs = favourites.get(str(ctx.author.id), [])
+    if not songs:
+        await ctx.send("No favourites yet! Play a song and press Favourite.")
+        return
+    text = "\n".join([f"`{i+1}`  {s}" for i, s in enumerate(songs[:10])])
+    e = discord.Embed(title="Your Favourites", description=text, color=0x2B2D31)
+    await ctx.send(embed=e)
+
+# ---------- PLAYLIST ----------
+@bot.command(name="new")
+async def new_playlist(ctx, *, name: str = None):
+    if not name:
+        await ctx.send("Use: `.new chill vibes`")
+        return
+    uid = str(ctx.author.id)
+    key = name.lower()
+    if key in playlists and playlists[key]["owner"] != uid:
+        await ctx.send("This playlist name is taken by someone else. Use a different name.")
+        return
+    if key in playlists:
+        await ctx.send("You already have this playlist!")
+        return
+    playlists[key] = {"owner": uid, "owner_name": ctx.author.display_name, "songs": []}
+    save_file("playlists.json", playlists)
+    e = discord.Embed(title="Playlist Created", description=f"**{name}**", color=0x2B2D31)
+    e.add_field(name="Owner", value=ctx.author.mention, inline=True)
+    e.add_field(name="Privacy", value="Only You", inline=True)
+    e.add_field(name="Songs", value="0 songs", inline=True)
+    e.set_footer(text=f"Add songs: .add {name} song name")
+    await ctx.send(embed=e)
+
+@bot.command(name="add")
+async def add_playlist(ctx, playlist_name: str = None, *, song: str = None):
+    if not playlist_name or not song:
+        await ctx.send("Use: `.add chill vibes song name`")
+        return
+    uid = str(ctx.author.id)
+    key = playlist_name.lower()
+    if key in playlists and playlists[key]["owner"] != uid:
+        await ctx.send("This playlist is private! It belongs to someone else.")
+        return
+    if key not in playlists:
+        await ctx.send(f"First create it: `.new {playlist_name}`")
+        return
+    playlists[key]["songs"].append(song)
+    save_file("playlists.json", playlists)
+    e = discord.Embed(title="Added to Playlist", description=f"**{song}**", color=0x2B2D31)
+    e.add_field(name="Playlist", value=playlist_name, inline=True)
+    e.add_field(name="Total", value=f"{len(playlists[key]['songs'])} songs", inline=True)
+    e.set_footer(text="Private - Only you can play this")
+    await ctx.send(embed=e)
+
+@bot.command(name="pp")
+async def play_playlist(ctx, *, name: str = None):
+    if not name:
+        await ctx.send("Use: `.pp chill vibes`")
+        return
+    uid = str(ctx.author.id)
+    key = name.lower()
+    if key in playlists and playlists[key]["owner"] != uid:
+        await ctx.send("This playlist is private! It belongs to someone else.")
+        return
+    if key not in playlists:
+        await ctx.send("Playlist not found! Create it: `.new " + name + "`")
+        return
+    songs = playlists[key]["songs"]
+    if not songs:
+        await ctx.send("Playlist is empty! Add songs: `.add " + name + " song name`")
+        return
+    if not ctx.author.voice or not ctx.author.voice.channel:
+        await ctx.send("Join a VC first! Or use `.j`")
+        return
+    vc = ctx.guild.voice_client
+    if not vc:
+        vc = await ctx.author.voice.channel.connect()
+    elif vc.channel != ctx.author.voice.channel:
+        await vc.move_to(ctx.author.voice.channel)
+    e = discord.Embed(title="Playing Playlist", description=f"**{name}**", color=0x2B2D31)
+    e.add_field(name="First Song", value=songs[0], inline=False)
+    e.add_field(name="Total", value=f"{len(songs)} songs", inline=True)
+    e.add_field(name="Privacy", value="Only You", inline=True)
+    e.set_footer(text="VELORA MUSIC - Private")
+    await ctx.send(embed=e)
+    gid = ctx.guild.id
+    if gid not in queues:
+        queues[gid] = []
+    for s in songs[1:]:
+        queues[gid].append(s)
+    if vc.is_playing() or vc.is_paused():
+        queues[gid].insert(0, songs[0])
+        await ctx.send("Playlist added to queue! Current song will finish first.")
+        return
+    await play_queued_song(ctx, songs[0], source_label="Playlist")
+
+class PlaylistSelect(discord.ui.Select):
+    def __init__(self, playlists_list, author):
+        options = [discord.SelectOption(label=name, description="Play this playlist - Private", emoji="🎵") for name in playlists_list]
+        super().__init__(placeholder="Select your playlist to play...", options=options)
+        self.author = author
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.user.id != self.author.id:
+            await interaction.response.send_message("This is not your playlist list!", ephemeral=True)
+            return
+        chosen = self.values[0]
+        await interaction.response.send_message(f"Playing your playlist **{chosen}** - Use `.pp {chosen}` if it does not start.")
+
+class PlaylistView(discord.ui.View):
+    def __init__(self, playlists_list, author):
+        super().__init__(timeout=60)
+        self.add_item(PlaylistSelect(playlists_list, author))
+
+@bot.command(name="pl")
+async def list_playlist(ctx):
+    uid = str(ctx.author.id)
+    my = [name for name, data in playlists.items() if data["owner"] == uid]
+    if not my:
+        await ctx.send("You have no playlist yet! Make one: `.new chill vibes`")
+        return
+    e = discord.Embed(title="Your Playlists", description="Select one to play it", color=0x2B2D31)
+    e.add_field(name="Total", value=f"{len(my)} playlists", inline=True)
+    e.add_field(name="Privacy", value="Only You", inline=True)
+    e.set_footer(text="Click dropdown below, or use .pp playlist name")
+    view = PlaylistView(my, ctx.author)
+    await ctx.send(embed=e, view=view)
+
+@bot.command(name="plr")
+async def remove_playlist_song(ctx, playlist_name: str = None, number: str = None):
+    if not playlist_name or not number:
+        await ctx.send("Use: `.plr chill vibes 2`")
+        return
+    uid = str(ctx.author.id)
+    key = playlist_name.lower()
+    if key in playlists and playlists[key]["owner"] != uid:
+        await ctx.send("This playlist is private!")
+        return
+    if key not in playlists:
+        await ctx.send("Playlist not found!")
+        return
+    try:
+        idx = int(number) - 1
+        removed = playlists[key]["songs"].pop(idx)
+        save_file("playlists.json", playlists)
+        await ctx.send(f"Removed **{removed}** from **{playlist_name}**")
+    except:
+        await ctx.send(f"Wrong number! Check `.pl` then try again.")
+
+@bot.command(name="pld")
+async def delete_playlist(ctx, *, name: str = None):
+    if not name:
+        await ctx.send("Use: `.pld chill vibes`")
+        return
+    uid = str(ctx.author.id)
+    key = name.lower()
+    if key in playlists and playlists[key]["owner"] != uid:
+        await ctx.send("This playlist is private!")
+        return
+    if key not in playlists:
+        await ctx.send("Playlist not found!")
+        return
+    del playlists[key]
+    save_file("playlists.json", playlists)
+    await ctx.send(f"Deleted playlist **{name}**")
+
+bot.run(TOKEN)
